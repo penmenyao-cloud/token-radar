@@ -8,12 +8,13 @@ A token launch radar: it reads a frozen snapshot of 758 DeFi protocols and ranks
 
 ## The model
 
-The anchor is the median market-cap-to-TVL ratio of the snapshot's live-token protocols (market cap above zero, locked value above zero), taken per category where the category has at least 5 of them, otherwise the global median. On this snapshot: 128 live-token protocols, global median 0.2138x TVL (first quartile 0.0441, third quartile 1.0435). The median is used because the ratios spread wide; a mean would let one outlier set the anchor for every row.
+The anchor is the median market-cap-to-TVL ratio of the snapshot's live-token protocols (market cap above zero, locked value above zero), taken per category and shrunk geometrically toward the global median by the category's live sample: anchor = exp(w × ln(category median) + (1 − w) × ln(global median)), w = n / (n + 5). On this snapshot: 128 live-token protocols, global median 0.2138x TVL (first quartile 0.0441, third quartile 1.0435), 34 categories with at least one live-token protocol. At 5 live protocols a category median earns exactly half the weight; at 1 only a sixth; the 20 rows in categories with no live-token protocol at all are priced off the global median, and the row says so. The blend is geometric because the ratios spread multiplicatively — a straight average would let one 400x ratio (a single live prediction-market token with $6.6M of TVL and a $2.6B market cap) price a $320M protocol at $21B; the geometric blend prices it at 0.75x instead. The median is used because the ratios spread wide; a mean would let one outlier set the anchor for every row.
 
 ```
 implied = round(TVL × anchor
   × (1 + clamp(change_7d, -50, 150) / 100 × 0.6)
   × (0.55 + 0.45 × min(age_days, 1460) / 1460))
+anchor  = exp(w × ln(category median) + (1 − w) × ln(global median)), w = n / (n + 5)
 ```
 
 No protocol name is special-cased, and no number in the anchor is hand-written: the program computes the medians from the snapshot at runtime, so the same program on a different snapshot prices its rows off that snapshot's own market. Chain breadth is not a separate factor: the market ratios the anchor is built from already price how far a protocol reaches, so a second chain factor would pay for the same reach twice. The dashboard recomputes every row from the same formula and checks the number the board carries.
