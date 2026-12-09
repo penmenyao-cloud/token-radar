@@ -1,15 +1,18 @@
-/* Token Radar theme: a dark console with one amber accent. Five surfaces, one accent,
-   one spacing scale, two typefaces; everything else is a hairline and a type step. */
+/* Token Radar theme: a lagoon-ink radar console. Two signals — brass for value, sea-glass
+   for the sweep — on deep green ink; a serif display face for headings, system sans for
+   body, monospace for numbers. One memorable element, the sweep line under the header;
+   everything else is a hairline and a type step. */
 :root {
-  --bg: #0b1117;
-  --panel: #101924;
-  --panel-2: #152231;
-  --line: #223243;
-  --ink: #e9eff5;
-  --muted: #93a5b6;
-  --accent: #f0b429;
+  --bg: #0c1e1c;
+  --panel: #102825;
+  --panel-2: #15332e;
+  --line: #23463f;
+  --ink: #eaf3ee;
+  --muted: #9db9ac;
+  --accent: #e3b341;
   --accent-ink: #1a1405;
-  --up: #3ecf8e;
+  --signal: #6fcfad;
+  --up: #57c98b;
   --down: #f2736a;
   --radius: 10px;
   --font-body: system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -30,13 +33,13 @@ body {
   color: var(--ink);
   font: 400 15px/1.5 var(--font-body);
 }
-h1, h2, h3 { margin: 0; letter-spacing: -0.01em; }
-h1 { font-size: 26px; line-height: 1.2; font-weight: 650; }
-h2 { font-size: 18px; font-weight: 650; }
-h3 { font-size: 15px; font-weight: 650; }
+h1, h2, h3 { margin: 0; letter-spacing: -0.01em; font-family: Georgia, "Iowan Old Style", "Times New Roman", serif; text-wrap: balance; }
+h1 { font-size: 29px; line-height: 1.25; font-weight: 600; }
+h2 { font-size: 19px; font-weight: 600; }
+h3 { font-size: 15px; font-weight: 600; }
 p { margin: 0; }
 button, input, select { font: inherit; color: inherit; }
-button { cursor: pointer; }
+button { cursor: pointer; touch-action: manipulation; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .skip { position: absolute; left: -9999px; top: 0; padding: var(--s2) var(--s4); background: var(--panel); border: 1px solid var(--line); z-index: 30; }
 .skip:focus { left: var(--s4); top: var(--s4); }
@@ -45,11 +48,13 @@ button { cursor: pointer; }
 .shell { max-width: 1240px; margin: 0 auto; padding: var(--s4) var(--s6) var(--s6); }
 
 /* Header */
-.top { display: flex; align-items: center; justify-content: space-between; gap: var(--s5); padding-bottom: var(--s3); border-bottom: 1px solid var(--line); }
+.top { display: flex; align-items: center; justify-content: space-between; gap: var(--s5); padding-bottom: var(--s3); border-bottom: 1px solid var(--line); position: relative; }
+/* The sweep line: brass fading into sea-glass, the radar's one moving part, drawn still. */
+.top::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: linear-gradient(90deg, var(--accent), var(--signal), transparent 70%); }
 .brand { display: flex; align-items: center; gap: var(--s3); }
 .sweep { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--accent); position: relative; flex: none; }
-.sweep::before { content: ""; position: absolute; inset: 6px; border-radius: 50%; background: var(--accent); }
-.sweep::after { content: ""; position: absolute; left: 50%; top: 50%; width: 11px; height: 2px; background: var(--accent); transform-origin: 0 50%; transform: rotate(-38deg); }
+.sweep::before { content: ""; position: absolute; inset: 6px; border-radius: 50%; background: var(--signal); }
+.sweep::after { content: ""; position: absolute; left: 50%; top: 50%; width: 11px; height: 2px; background: var(--signal); transform-origin: 0 50%; transform: rotate(-38deg); }
 .brand b { font-size: 17px; letter-spacing: 0.14em; font-weight: 700; }
 .brand span { display: block; font-size: 12px; color: var(--muted); letter-spacing: 0.02em; }
 .top-meta { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); justify-content: flex-end; color: var(--muted); font-size: 12.5px; font-family: var(--font-num); }
@@ -60,7 +65,7 @@ button { cursor: pointer; }
 .hero p { color: var(--muted); margin-top: var(--s2); max-width: 62ch; }
 .hero p b { color: var(--ink); font-weight: 600; }
 .stats { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); align-content: start; }
-.stat { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--s2) var(--s4); }
+.stat { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--radius); padding: var(--s2) var(--s4); }
 .stat span { display: block; color: var(--muted); font-size: 12px; }
 .stat b { font-family: var(--font-num); font-size: 19px; font-weight: 600; }
 .stat b em { font-style: normal; color: var(--accent); }
@@ -130,7 +135,7 @@ tbody tr[data-selected="true"] { background: #1b2a3a; box-shadow: inset 3px 0 0 
 .detail {
   position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 94vw); z-index: 10; margin: 0 0 0 auto;
   background: var(--panel); border: 0; border-left: 1px solid var(--line); padding: var(--s5); max-height: 100%;
-  overflow-y: auto; color: var(--ink);
+  overflow-y: auto; overscroll-behavior: contain; color: var(--ink);
 }
 .detail::backdrop { background: rgba(4, 8, 12, 0.6); }
 .detail-head { display: flex; align-items: start; justify-content: space-between; gap: var(--s4); }
