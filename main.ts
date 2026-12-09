@@ -115,7 +115,7 @@ writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEX
 
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
-    `token radar: calibration from ${calibration.global_sample} live-token protocols: global median ${calibration.global_median.toFixed(4)}x TVL (Q1 ${calibration.q1.toFixed(4)}, Q3 ${calibration.q3.toFixed(4)}), ${calibration.categories.length} categories with their own median, ${fallbackRows} rows on the global fallback\n` +
+    `token radar: calibration from ${calibration.global_sample} live-token protocols: global median ${calibration.global_median.toFixed(4)}x TVL (Q1 ${calibration.q1.toFixed(4)}, Q3 ${calibration.q3.toFixed(4)}), ${calibration.categories.length} categories priced off their own shrunk median (k=${calibration.shrinkage_k}), ${fallbackRows} rows on the global median alone\n` +
     `token radar: dashboard source ${dashboardBytes} bytes of the ${TEXT_MAX_BYTES} byte text cap\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (${dashboardFiles.length} files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
