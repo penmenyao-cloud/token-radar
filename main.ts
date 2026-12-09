@@ -6,9 +6,10 @@
 // The snapshot comes from --input <snapshot.json|directory>, else /input/snapshot.json. The
 // outputs go to --output <dir>, else $MAKEFUN_OUTPUT_DIR, else /output. Everything is
 // deterministic: the same snapshot bytes always write the same output bytes. The model's
-// regression is fitted from the snapshot itself at runtime (the live-token protocols'
-// market caps regressed on their locked value), so the same program on a different snapshot
-// prices its rows off that snapshot's own market.
+// anchor is calibrated from the snapshot itself at runtime (the median market-cap-to-TVL
+// ratio of the live-token protocols, per category where the sample is large enough, shrunk
+// toward the global median, with a gentle size tilt), so the same program on a different
+// snapshot prices its rows off that snapshot's own market.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -115,7 +116,7 @@ writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEX
 
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
-    `token radar: regression fitted on ${calibration.global_sample} live-token protocols: intercept ${calibration.intercept.toFixed(4)} log ratio at centre log TVL ${calibration.centre_log_tvl.toFixed(2)}, slope ${calibration.slope.toFixed(4)} (half kept, exponent ${(1 + calibration.exponent_shrinkage * calibration.slope).toFixed(3)}), ${calibration.categories.length} category effects shrunk (k=${calibration.shrinkage_k}), ${fallbackRows} rows with no category effect\n` +
+    `token radar: calibration from ${calibration.global_sample} live-token protocols: global median ${calibration.global_median.toFixed(4)}x TVL (Q1 ${calibration.q1.toFixed(4)}, Q3 ${calibration.q3.toFixed(4)}), ${calibration.categories.length} categories priced off their own shrunk median (k=${calibration.shrinkage_k}), median live TVL $${(calibration.median_live_tvl / 1e6).toFixed(1)}M, tilt ^-${calibration.tilt_exponent} clamped ${calibration.tilt_min}-${calibration.tilt_max}, ${fallbackRows} rows on the global median alone\n` +
     `token radar: dashboard source ${dashboardBytes} bytes of the ${TEXT_MAX_BYTES} byte text cap\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (${dashboardFiles.length} files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
