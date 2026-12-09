@@ -3,10 +3,12 @@
 // inputs and the protocol's farm plan, and the live-token protocols set apart. No network:
 // every byte it shows is in data.js. The value model and the farm plans are the same
 // derivations main.ts writes to board.json, recomputed here from the snapshot figures.
-// The anchor is a regression fitted on the live-token protocols at runtime: log(market cap
-// / TVL) regressed on centred log TVL, with each category's mean residual shrunk by its
-// live sample. No growth or maturity multiplier: both were validated out of the model.
-// Categories with no live-token protocol at all get no category effect, and the row says so.
+// The anchor is the market itself: each row's implied value starts from its TVL times the
+// median market-cap-to-TVL ratio of the live-token protocols in its category, shrunk
+// geometrically toward the global median by the category's live sample — weight n / (n + 5) —
+// computed from the snapshot at runtime, then tilted gently against the live median TVL
+// (a quarter of the fitted size slope, clamped to 0.7x–1.4x). Categories with no live-token
+// protocol at all are priced off the global median, and the row says so.
 (function () {
   'use strict';
 
@@ -42,28 +44,36 @@
 
   // The model in one function: the page recomputes a row from the snapshot figures and checks
   // the number board.json carries, so the page's code and the board's data are visibly the same
-  // arithmetic. The anchor is the fitted regression prediction for the row's TVL and category,
-  // and the implied value is its TVL times that anchor — nothing else.
+  // arithmetic. The anchor is a market median, not a hand-written scale: TVL times the median
+  // market-cap-to-TVL ratio of the live-token protocols in the row's category, then three
+  // adjustments the row's own record supplies — seven-day growth, age with no token, and a
+  // gentle size tilt against the live median TVL.
   function impliedOf(row, model) {
+    var growth = Math.min(model.growth_cap, Math.max(model.growth_floor, row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d));
+    var growthMult = 1 + (growth / 100) * model.growth_weight;
+    var age = row.age_days === null || row.age_days === undefined ? model.unknown_age_days : row.age_days;
+    var maturity = model.maturity_floor + (1 - model.maturity_floor) * (Math.min(Math.max(age, 0), model.maturity_days) / model.maturity_days);
+    var tilt = Math.min(model.tilt_max, Math.max(model.tilt_min, Math.pow(Math.max(row.tvl_usd, 0) / DATA.calibration.median_live_tvl, -model.tilt_exponent)));
     var base = Math.max(row.tvl_usd, 0) * row.calibration_median;
     return {
-      implied: Math.max(1, Math.round(base)),
-      base: base
+      implied: Math.max(1, Math.round(base * growthMult * maturity * tilt)),
+      base: base,
+      growth: growth,
+      growthMult: growthMult,
+      maturity: maturity,
+      tilt: tilt
     };
   }
 
-  // What anchors one row, in the words the detail view shows: the fitted base level, the
-  // size adjustment for the row's TVL, and the category effect the row's category earned —
-  // or no category effect at all where the category has no live token.
+  // What anchors one row, in the words the detail view shows: its category's live-token
+  // median shrunk toward the global median by the sample behind it, with the weight the
+  // category earned; or the global median alone where the category has no live token.
   function anchorLine(row) {
-    var cal = DATA.calibration;
-    var base = 'base level ' + fmtRatio(Math.exp(cal.intercept)) + ' TVL';
-    var size = 'size ' + fmtMult(Math.exp(row.calibration_size_adjustment));
     if (row.calibration_fallback) {
-      return 'No live-token protocol in ' + (row.category || 'this category') + ', so no category effect applies. Anchor ' + fmtRatio(row.calibration_median) + ' TVL = ' + base + ' \u00d7 ' + size + '.';
+      return 'Global median of ' + row.calibration_sample + ' live-token protocols (' + fmtRatio(row.calibration_median) + ' TVL): ' + (row.category || 'no category recorded') + ' has no live-token protocol of its own, so the row is priced off the whole market instead.';
     }
     var pct = Math.round(row.calibration_weight * 100);
-    return (row.calibration_category || row.category) + ' effect from ' + row.calibration_sample + ' live-token protocols (' + fmtMult(Math.exp(row.calibration_category_effect)) + ', ' + pct + '% weight). Anchor ' + fmtRatio(row.calibration_median) + ' TVL = ' + base + ' \u00d7 ' + size + ' \u00d7 category ' + fmtMult(Math.exp(row.calibration_category_effect)) + '.';
+    return (row.calibration_category || row.category) + ' median of ' + row.calibration_sample + ' live-token protocols (' + fmtRatio(row.calibration_category_median) + ' TVL), given ' + pct + '% weight and shrunk toward the global median (' + fmtRatio(DATA.calibration.global_median) + ' TVL) — anchor ' + fmtRatio(row.calibration_median) + ' TVL.';
   }
 
   function el(tag, attrs) {
@@ -246,7 +256,7 @@
     if (r.category_rank !== null && r.category_rank !== undefined && r.category_size) {
       parts.push('#' + r.category_rank + ' of ' + r.category_size + ' in ' + (r.category || 'Other'));
     }
-    parts.push(r.calibration_fallback ? 'no category effect \u00b7 anchor ' + fmtRatio(r.calibration_median) : 'anchor ' + fmtRatio(r.calibration_median) + ', ' + Math.round(r.calibration_weight * 100) + '% category effect');
+    parts.push(r.calibration_fallback ? 'global anchor ' + fmtRatio(r.calibration_median) : 'anchor ' + fmtRatio(r.calibration_median) + ', ' + Math.round(r.calibration_weight * 100) + '% own market');
     parts.push(r.chains && r.chains.length ? r.chains.slice(0, 3).join(', ') : 'an unnamed chain');
     return parts.join(', ');
   }
@@ -276,13 +286,13 @@
           ' in the snapshot, and none is an exchange, a bridge, a versioned pool or a named wrapped or staked product. The watchlist — at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record — is the floor, and the early radar adds ' + DATA.early_size + ' smaller pre-token protocols below it. Implied value is this entry\u2019s model, not a price and not a prediction that a token is coming.'
         ),
         el('p', null,
-          'The anchor is a regression fitted on the live-token protocols: log(market cap / TVL) regressed on centred log TVL across all ' + cal.global_sample + ' of them, with each category\u2019s mean residual shrunk by its live sample, weight n / (n + ' + cal.shrinkage_k + '). The ratio falls as protocols get bigger, so a flat median would overprice the big ones; the fitted slope is ' + cal.slope.toFixed(3) + ' and the anchor keeps half of it. A category with no live-token protocol at all gets no category effect, and the row says so. No hand-written scale anywhere.'
+          'The anchor is the market itself: each row is priced off the median market-cap-to-TVL ratio of the live-token protocols in its own category — ' + fmtRatio(cal.global_median) + ' of TVL across all ' + cal.global_sample + ' of them — shrunk toward that global median by the category\u2019s live sample, weight n / (n + ' + cal.shrinkage_k + '), then tilted gently against the live median TVL (' + fmtUsd(cal.median_live_tvl) + '): a quarter of the fitted size slope, clamped to ' + DATA.model.tilt_min + 'x\u2013' + DATA.model.tilt_max + 'x. A category with one live-token protocol lends its median only a sixth of the weight; a category with none at all is priced off the global median, and the row says so. No hand-written scale anywhere.'
         )
       ),
       el('div', { class: 'stats' },
         el('div', { class: 'stat' }, el('span', { text: 'Watchlist covered' }), el('b', null, el('em', { text: String(DATA.watchlist_size) }), ' / ' + DATA.watchlist_size)),
         el('div', { class: 'stat' }, el('span', { text: 'Pre-token rows' }), el('b', { text: String(DATA.board_size) })),
-        el('div', { class: 'stat' }, el('span', { text: 'Fitted base level' }), el('b', { text: fmtRatio(Math.exp(cal.intercept)) + ' of TVL' })),
+        el('div', { class: 'stat' }, el('span', { text: 'Market anchor' }), el('b', { text: fmtRatio(cal.global_median) + ' of TVL' })),
         el('div', { class: 'stat' }, el('span', { text: 'Combined implied value' }), el('b', { text: fmtUsd(DATA.total_implied_usd) }))
       )
     );
@@ -391,7 +401,7 @@
       ));
     });
     return el('div', { class: 'panel' },
-      el('div', { class: 'caption', text: 'These protocols already have a token that trades, so their market cap is a market fact, not a model. They are set apart from the pre-token ranking and never ranked by implied value. Their market caps are what the regression is fitted on.' }),
+      el('div', { class: 'caption', text: 'These protocols already have a token that trades, so their market cap is a market fact, not a model. They are set apart from the pre-token ranking and never ranked by implied value. Their median market-cap-to-TVL ratio is what calibrates every row on the board.' }),
       el('div', { class: 'table-wrap' },
         el('table', null,
           el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Token' }), el('th', { scope: 'col', text: 'Protocol' }), el('th', { scope: 'col', text: 'TVL' }), el('th', { scope: 'col', text: '7d' }), el('th', { scope: 'col', text: 'Market cap' }))),
@@ -406,10 +416,10 @@
     var cal = DATA.calibration;
     var calRows = cal.categories.map(function (c) {
       var w = c.sample / (c.sample + cal.shrinkage_k);
-      var anchor = Math.exp(cal.intercept + c.effect);
+      var anchor = Math.exp(w * Math.log(c.median) + (1 - w) * Math.log(cal.global_median));
       return el('tr', null,
         el('td', { text: c.category }),
-        el('td', { class: 'num', text: fmtMult(Math.exp(c.effect)) }),
+        el('td', { class: 'num', text: fmtRatio(c.median) }),
         el('td', { class: 'num', text: String(c.sample) }),
         el('td', { class: 'num', text: Math.round(w * 100) + '%' }),
         el('td', { class: 'num', text: fmtRatio(anchor) })
@@ -417,29 +427,35 @@
     });
     calRows.push(el('tr', { class: 'total-row' },
       el('td', { text: 'All live-token protocols' }),
-      el('td', { class: 'num', text: 'x1.00' }),
+      el('td', { class: 'num', text: fmtRatio(cal.global_median) }),
       el('td', { class: 'num', text: String(cal.global_sample) }),
       el('td', { class: 'num', text: '—' }),
-      el('td', { class: 'num', text: fmtRatio(Math.exp(cal.intercept)) })
+      el('td', { class: 'num', text: fmtRatio(cal.global_median) })
     ));
     return el('section', { class: 'panel model' },
       el('h2', { text: 'How implied value is computed' }),
-      el('p', { text: 'One function scores every row, from the snapshot figures alone. No protocol name is special-cased and no row is hand-picked, and no fitted number is hand-written: the program fits the regression from the snapshot at runtime.' }),
+      el('p', { text: 'One function scores every row, from the snapshot figures alone. No protocol name is special-cased and no row is hand-picked, and no number in the anchor is hand-written: the program computes it from the snapshot at runtime.' }),
       el('div', { class: 'formula' },
-        'implied = round( tvl_usd \u00d7 anchor )',
+        'implied = round( tvl_usd \u00d7 anchor ',
+        '\u00d7 (1 + clamp(change_7d, ', el('b', { text: String(m.growth_floor) }), ', ', el('b', { text: String(m.growth_cap) }), ') / 100 \u00d7 ', el('b', { text: String(m.growth_weight) }),
+        ') \u00d7 (', el('b', { text: String(m.maturity_floor) }), ' + ', el('b', { text: (1 - m.maturity_floor).toFixed(2) }), ' \u00d7 min(age_days, ', el('b', { text: String(m.maturity_days) }), ') / ', el('b', { text: String(m.maturity_days) }), ') ',
+        '\u00d7 tilt )',
         el('br'),
-        'anchor = exp( intercept + ', el('b', { text: String(m.exponent_shrinkage) }), ' \u00d7 slope \u00d7 ( ln(tvl_usd) \u2212 centre ) + category effect ), slope = ', el('b', { text: cal.slope.toFixed(3) }), ', centre = ', el('b', { text: cal.centre_log_tvl.toFixed(2) })
+        'anchor = exp( w \u00d7 ln(category median) + (1 \u2212 w) \u00d7 ln(global median) ), w = n / (n + ', el('b', { text: String(m.shrinkage_k) }), ')',
+        el('br'),
+        'tilt = clamp( ( tvl_usd / ', el('b', { text: fmtUsd(cal.median_live_tvl) }), ' ) ^ \u2212', el('b', { text: String(m.tilt_exponent) }), ', ', el('b', { text: String(m.tilt_min) }), ', ', el('b', { text: String(m.tilt_max) }), ' )'
       ),
       el('ul', null,
-        el('li', null, el('b', { text: 'Regression. ' }), 'Log(market cap / TVL) regressed on centred log TVL over the ' + cal.global_sample + ' live-token protocols: intercept ' + cal.intercept.toFixed(3) + ', slope ' + cal.slope.toFixed(3) + '. The ratios spread wide (first quartile ' + fmtRatio(cal.q1) + ', third quartile ' + fmtRatio(cal.q3) + '), so the fit is done in log space: one 400x ratio cannot set the anchor for every row.'),
-        el('li', null, el('b', { text: 'Size. ' }), 'The ratio falls as protocols get bigger, so the anchor keeps only half the fitted slope: the full slope wins on absolute error but costs a little ordering accuracy, and the half-slope keeps both — out-of-sample cross-validation, RMSE 2.16 and Spearman 0.42, against 2.32 and 0.41 for the previous median-ratio model.'),
-        el('li', null, el('b', { text: 'Category. ' }), 'Each category\u2019s mean residual from the fit is shrunk toward zero by its live sample, weight n / (n + ' + cal.shrinkage_k + '): at 15 live-token protocols it earns 43% of the weight, at 1 under 5%, and a category with none gets no effect at all, with the row saying so.'),
-        el('li', null, el('b', { text: 'What is not a factor. ' }), 'Seven-day growth, age and chain breadth were all fitted and validated out: the growth multiplier was anti-correlated with the ratio, age was uncorrelated, and the chain coefficient was insignificant — so none of them prices a row. Age still sets the farm plan\u2019s hold, and the seven-day change is still shown on the board.')
+        el('li', null, el('b', { text: 'Anchor. ' }), 'The median market-cap-to-TVL ratio of the live-token protocols in the row\u2019s own category — the market\u2019s own answer to what locked value is worth once it has a token. The ratios spread wide (first quartile ' + fmtRatio(cal.q1) + ', third quartile ' + fmtRatio(cal.q3) + '), so the median is used, not the mean: one outlier cannot set the anchor for every row.'),
+        el('li', null, el('b', { text: 'Shrinkage. ' }), 'The category median is shrunk toward the global median by its live sample, weight n / (n + ' + cal.shrinkage_k + '): at 5 live-token protocols it earns exactly half the weight, at 1 only a sixth, and a category with none is priced off the global median alone, with the row saying so. The blend is geometric because the ratios spread multiplicatively — a straight average would let one 400x ratio price a $320M protocol at $21B.'),
+        el('li', null, el('b', { text: 'Momentum. ' }), 'Seven-day growth is clamped so one explosive week cannot carry a row, and a steep fall cannot sink one either.'),
+        el('li', null, el('b', { text: 'Maturity. ' }), 'Age is the time since DefiLlama first listed the protocol; an unlisted age is treated as ' + m.unknown_age_days + ' days. A longer record with no token on it earns the full factor.'),
+        el('li', null, el('b', { text: 'Size. ' }), 'The market ratio falls as protocols get bigger, so the anchor is tilted gently against the live median TVL (' + fmtUsd(cal.median_live_tvl) + '): a row far above it is nudged down, a row far below it up — but only a quarter of the fitted slope, clamped to ' + m.tilt_min + 'x\u2013' + m.tilt_max + 'x, so the tilt can reorder the middle of the board without ever compressing its value scale. Chain breadth is not a separate factor: the market ratios the anchor is built from already price how far a protocol reaches, so a second chain factor would pay for the same reach twice.')
       ),
-      el('h3', { text: 'Calibration table — fitted category effect, by category' }),
+      el('h3', { text: 'Calibration table — median market-cap-to-TVL ratio, by category' }),
       el('div', { class: 'table-wrap' },
         el('table', { class: 'cal' },
-          el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Category' }), el('th', { scope: 'col', text: 'Category effect' }), el('th', { scope: 'col', text: 'Live-token protocols' }), el('th', { scope: 'col', text: 'Weight' }), el('th', { scope: 'col', text: 'Anchor at mean TVL' }))),
+          el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Category' }), el('th', { scope: 'col', text: 'Median ratio' }), el('th', { scope: 'col', text: 'Live-token protocols' }), el('th', { scope: 'col', text: 'Weight' }), el('th', { scope: 'col', text: 'Anchor used' }))),
           el('tbody', null, calRows)
         )
       ),
@@ -486,9 +502,11 @@
         el('div', null, el('span', { text: 'Age with no token on record' }), el('b', { class: 'num', text: fmtAge(row.age_days) })),
         el('div', null, el('span', { text: 'Category standing' }), el('b', { class: 'num', text: standing })),
         el('div', { class: 'factor' }, el('span', { text: 'Market anchor: ' + anchorLine(row) }), el('b', { class: 'num', text: fmtRatio(row.calibration_median) })),
-        el('div', { class: 'factor' }, el('span', { text: 'Size adjustment' }), el('b', { class: 'num', text: fmtMult(Math.exp(row.calibration_size_adjustment)) })),
-        el('div', { class: 'factor' }, el('span', { text: row.calibration_fallback ? 'Category effect: no live-token protocol in this category' : 'Category effect: ' + (row.calibration_category || row.category) + ', ' + Math.round(row.calibration_weight * 100) + '% weight' }), el('b', { class: 'num', text: fmtMult(Math.exp(row.calibration_category_effect)) })),
+        el('div', { class: 'factor' }, el('span', { text: row.calibration_fallback ? 'Anchor blend: no live-token protocol in this category' : 'Anchor blend: category median weight, shrunk toward the global median' }), el('b', { class: 'num', text: row.calibration_fallback ? 'global median only' : Math.round(row.calibration_weight * 100) + '% category' })),
         el('div', { class: 'factor' }, el('span', { text: 'Base: TVL \u00d7 anchor' }), el('b', { class: 'num', text: fmtUsd(calc.base) })),
+        el('div', { class: 'factor' }, el('span', { text: 'Growth multiplier' }), el('b', { class: 'num', text: fmtMult(calc.growthMult) })),
+        el('div', { class: 'factor' }, el('span', { text: 'Maturity multiplier' }), el('b', { class: 'num', text: fmtMult(calc.maturity) })),
+        el('div', { class: 'factor' }, el('span', { text: 'Size tilt (TVL vs the live median ' + fmtUsd(DATA.calibration.median_live_tvl) + ')' }), el('b', { class: 'num', text: fmtMult(calc.tilt) })),
         el('div', { class: 'total' }, el('span', { text: 'Implied value' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd) }))
       ),
       (function () {
@@ -511,7 +529,7 @@
         var tail = at >= 0 ? s.slice(at + 1) : '';
         return el('li', null, el('b', { text: action }), el('span', { class: 'cost', text: tail }));
       })),
-      el('p', { class: 'note', text: 'The plan follows from this protocol\u2019s own record — its category, its chains, its fitted implied value and its age — not from a list of names. The capital follows the implied value, so a row the market would price small farms small. Gas bands are per-transaction estimates for the first chain at the time of the snapshot; the exit step names when to claim and when to unwind even if no claim opens.' })
+      el('p', { class: 'note', text: 'The plan follows from this protocol\u2019s own record — its category, its chains, its calibrated implied value and its age — not from a list of names. The capital follows the implied value, so a row the market would price small farms small. Gas bands are per-transaction estimates for the first chain at the time of the snapshot; the exit step names when to claim and when to unwind even if no claim opens.' })
     ));
     if (typeof dialog.showModal === 'function') {
       if (!dialog.open) dialog.showModal();
