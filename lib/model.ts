@@ -15,9 +15,24 @@
 // Its anchor is the market itself, computed from the snapshot at runtime, never a constant
 // written by hand:
 //
-//   anchor       = the median mcap/TVL ratio of the snapshot's live-token protocols in the
-//                  row's own category, where that category has at least MIN_SAMPLE of them;
-//                  otherwise the median over all live-token protocols, and the row says so.
+//   anchor       = the market's own answer, shrunk toward the whole market on the scale
+//                  ratios actually live on: anchor = exp(w x ln(categoryMedian)
+//                  + (1 - w) x ln(globalMedian)), where w = n / (n + k), n = the
+//                  live-token protocols in the row's category, k = SHRINKAGE_K.
+//                  The blend is geometric, not arithmetic, because the ratios spread
+//                  multiplicatively (first quartile near 0.04, third near 1.04, and single
+//                  protocols reach 400x): a linear blend would let one 400x ratio price a
+//                  $320M protocol at $21B, while the geometric blend pulls the same row to
+//                  about 0.75x. A category with many live-token protocols is priced almost
+//                  entirely off its own median; a category with one is pulled only
+//                  1 / (1 + k) of the way toward that single ratio in log space, so one
+//                  outlier cannot set a row's price; a category with none is priced off
+//                  the global median, and the row says so. There is no cliff: the old rule
+//                  trusted a category median outright at 5 live protocols and ignored it
+//                  entirely at 4, so 127 of 227 rows were priced off one number. The
+//                  shrinkage keeps the old threshold's intent — at n = 5 the category
+//                  median earns exactly half the weight — and turns it into a smooth ramp
+//                  instead of a switch.
 //   base         = tvl_usd x anchor
 //   growthMult   = 1 + clamp(change_7d, -50, 150) / 100 x GROWTH_WEIGHT
 //   maturityMult = MATURITY_FLOOR + (1 - MATURITY_FLOOR) x min(age_days, MATURITY_DAYS) / MATURITY_DAYS
@@ -26,11 +41,12 @@
 // A live-token protocol is one whose token already trades: a market cap above zero and locked
 // value above zero, so the ratio is a number the market actually set. The median is used
 // because the ratios spread wide (the first quartile sits near 0.04, the third near 1.04): a
-// mean would let one outlier protocol set the anchor for every row. A category with too few
-// live-token protocols to trust its own median falls back to the global median, so no row is
-// priced off one or two examples. No protocol name is ever special-cased, and no number in
-// the anchor is hand-written: run the same program on a different snapshot and the anchor
-// moves with that snapshot's own market.
+// mean would let one outlier protocol set the anchor for every row. A category with few
+// live-token protocols still lends its median what its sample earns — a single live protocol
+// moves the anchor only 1 / (1 + k) of the way toward its own ratio — so no row is priced
+// off one or two examples, and no row is priced off none of its own market either. No
+// protocol name is ever special-cased, and no number in the anchor is hand-written: run the
+// same program on a different snapshot and the anchor moves with that snapshot's own market.
 //
 // Seven-day growth is clamped so one explosive week cannot carry a row. Age is the time since
 // DefiLlama first listed the protocol, the record of how long it has run with no token; an
@@ -70,8 +86,8 @@ export interface ModelConstants {
   maturity_floor: number;
   maturity_days: number;
   unknown_age_days: number;
-  /** A category needs this many live-token protocols before its own median is trusted. */
-  min_calibration_sample: number;
+  /** The shrinkage strength: a category's median earns weight n / (n + k). */
+  shrinkage_k: number;
 }
 
 export const MODEL: ModelConstants = {
@@ -81,25 +97,29 @@ export const MODEL: ModelConstants = {
   maturity_floor: 0.55,
   maturity_days: 1460,
   unknown_age_days: 365,
-  min_calibration_sample: 5,
+  shrinkage_k: 5,
 };
 
 /** The model's version label, shown in the dashboard header. */
-export const MODEL_VERSION = 'calibrated-1';
+export const MODEL_VERSION = 'calibrated-2';
 
 /** How many live-token protocols the dashboard's separate live view carries. */
 export const LIVE_ROWS = 24;
 
-/** One category's market anchor: its live-token median, or the global one on fallback. */
+/** One category's market anchor: its live-token median, shrunk toward the global one. */
 export interface CalibrationEntry {
-  /** The median mcap/TVL ratio this row is priced with. */
+  /** The anchor the row is priced with: the shrunk blend of the two medians below. */
   median: number;
-  /** How many live-token protocols the median is taken over. */
+  /** How many live-token protocols the category median is taken over. */
   sample: number;
-  /** True when the category had too few live-token protocols and the global median applies. */
+  /** True when the category has no live-token protocol at all, so the global median applies. */
   fallback: boolean;
-  /** The category whose median applies, or null when the global median applies. */
+  /** The category whose median is blended in, or null when the global median applies alone. */
   category: string | null;
+  /** The category's own median mcap/TVL ratio, or null when the category has no live token. */
+  category_median: number | null;
+  /** The weight the category median earns: sample / (sample + k). */
+  shrinkage_weight: number;
 }
 
 /** The whole calibration, computed from the snapshot at runtime. */
@@ -111,9 +131,9 @@ export interface Calibration {
   /** The first and third quartiles of the live-token ratios, for the dashboard to show. */
   q1: number;
   q3: number;
-  /** The smallest sample a category needs before its own median is trusted. */
-  min_sample: number;
-  /** Every category with a trusted median of its own, largest sample first. */
+  /** The shrinkage strength k: a category median earns weight n / (n + k). */
+  shrinkage_k: number;
+  /** Every category with at least one live-token protocol, largest sample first. */
   categories: { category: string; median: number; sample: number }[];
 }
 
@@ -156,6 +176,10 @@ export interface BoardRow {
     calibration_sample: number;
     calibration_fallback: boolean;
     calibration_category: string | null;
+    /** The row's category median before shrinkage, or null when the category has no live token. */
+    calibration_category_median: number | null;
+    /** The weight the category median earned in the anchor: sample / (sample + k). */
+    calibration_weight: number;
     age_days: number | null;
   };
   farm_steps: string[];
@@ -180,6 +204,10 @@ export interface RadarRow {
   calibration_sample: number;
   calibration_fallback: boolean;
   calibration_category: string | null;
+  /** The row's category median before shrinkage, or null when the category has no live token. */
+  calibration_category_median: number | null;
+  /** The weight the category median earned in the anchor: sample / (sample + k). */
+  calibration_weight: number;
   category_rank: number | null;
   category_size: number | null;
   on_watchlist: boolean;
@@ -271,7 +299,6 @@ export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Ca
   }
   const categories: { category: string; median: number; sample: number }[] = [];
   for (const [category, values] of byCategory) {
-    if (values.length < model.min_calibration_sample) continue;
     categories.push({ category, median: medianOf([...values].sort((a, b) => a - b)), sample: values.length });
   }
   categories.sort((a, b) => b.sample - a.sample || (a.category < b.category ? -1 : a.category > b.category ? 1 : 0));
@@ -280,18 +307,41 @@ export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Ca
     global_sample: live.length,
     q1: quartileOf(ratios, 0.25),
     q3: quartileOf(ratios, 0.75),
-    min_sample: model.min_calibration_sample,
+    shrinkage_k: model.shrinkage_k,
     categories,
   };
 }
 
-/** The anchor one protocol is priced with: its category's median, or the global one. */
+/**
+ * The anchor one protocol is priced with: its category's median shrunk toward the global
+ * median by its sample, w = n / (n + k), blended geometrically because the ratios spread
+ * multiplicatively. At n = k the category median earns exactly half the weight; at n = 0
+ * the weight is zero and the global median applies alone.
+ */
 export function calibrationFor(category: string | null, calibration: Calibration): CalibrationEntry {
+  const k = calibration.shrinkage_k;
   if (category !== null) {
     const own = calibration.categories.find((c) => c.category === category);
-    if (own !== undefined) return { median: own.median, sample: own.sample, fallback: false, category };
+    if (own !== undefined) {
+      const w = own.sample / (own.sample + k);
+      return {
+        median: Math.exp(w * Math.log(own.median) + (1 - w) * Math.log(calibration.global_median)),
+        sample: own.sample,
+        fallback: false,
+        category,
+        category_median: own.median,
+        shrinkage_weight: w,
+      };
+    }
   }
-  return { median: calibration.global_median, sample: calibration.global_sample, fallback: true, category: null };
+  return {
+    median: calibration.global_median,
+    sample: calibration.global_sample,
+    fallback: true,
+    category: null,
+    category_median: null,
+    shrinkage_weight: 0,
+  };
 }
 
 /** The multipliers and the implied value one protocol gets. */
@@ -405,6 +455,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
       calibration_sample: s.anchor.sample,
       calibration_fallback: s.anchor.fallback,
       calibration_category: s.anchor.category,
+      calibration_category_median: s.anchor.category_median,
+      calibration_weight: s.anchor.shrinkage_weight,
       age_days: s.age,
     },
     farm_steps: farmSteps(s.p, s.age, s.implied),
@@ -543,7 +595,7 @@ function weeklyAction(p: SnapshotProtocol, chain: string): string {
 /** One step as a single string: action, then its cost and time, within 20..600 characters. */
 function stepText(text: string, cost: string, time: string): string {
   let s = `${text} Cost: ${cost}. Time: ${time}.`;
-  if (s.length > 600) s = `${s.slice(0, 597)}...`;
+  if (s.length > 600) s = `${s.slice(0, 599)}…`;
   return s;
 }
 
@@ -629,6 +681,8 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
       calibration_sample: row.model.calibration_sample,
       calibration_fallback: row.model.calibration_fallback,
       calibration_category: row.model.calibration_category,
+      calibration_category_median: row.model.calibration_category_median,
+      calibration_weight: row.model.calibration_weight,
       category_rank: row.category_rank,
       category_size: row.category_size,
       on_watchlist: row.on_watchlist,
