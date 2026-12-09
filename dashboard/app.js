@@ -4,8 +4,10 @@
 // every byte it shows is in data.js. The value model and the farm plans are the same
 // derivations main.ts writes to board.json, recomputed here from the snapshot figures.
 // The anchor is the market itself: each row's implied value starts from its TVL times the
-// median market-cap-to-TVL ratio of the live-token protocols in its category (or the global
-// median where the category's sample is too small), computed from the snapshot at runtime.
+// median market-cap-to-TVL ratio of the live-token protocols in its category, shrunk
+// geometrically toward the global median by the category's live sample — weight n / (n + 5) —
+// computed from the snapshot at runtime. Categories with no live-token protocol at all are
+// priced off the global median, and the row says so.
 (function () {
   'use strict';
 
@@ -60,12 +62,14 @@
   }
 
   // What anchors one row, in the words the detail view shows: its category's live-token
-  // median with the sample behind it, or the global median when the category fell back.
+  // median shrunk toward the global median by the sample behind it, with the weight the
+  // category earned; or the global median alone where the category has no live token.
   function anchorLine(row) {
     if (row.calibration_fallback) {
-      return 'Global median of ' + row.calibration_sample + ' live-token protocols (' + fmtRatio(row.calibration_median) + 'x TVL): ' + (row.category || 'no category recorded') + ' has too few live-token protocols of its own, so the row is priced off the whole market instead.';
+      return 'Global median of ' + row.calibration_sample + ' live-token protocols (' + fmtRatio(row.calibration_median) + 'x TVL): ' + (row.category || 'no category recorded') + ' has no live-token protocol of its own, so the row is priced off the whole market instead.';
     }
-    return (row.calibration_category || row.category) + ' median of ' + row.calibration_sample + ' live-token protocols (' + fmtRatio(row.calibration_median) + 'x TVL).';
+    var pct = Math.round(row.calibration_weight * 100);
+    return (row.calibration_category || row.category) + ' median of ' + row.calibration_sample + ' live-token protocols (' + fmtRatio(row.calibration_category_median) + 'x TVL), given ' + pct + '% weight and shrunk toward the global median (' + fmtRatio(DATA.calibration.global_median) + 'x TVL) — anchor ' + fmtRatio(row.calibration_median) + 'x TVL.';
   }
 
   function el(tag, attrs) {
@@ -172,7 +176,7 @@
   }
   function stepText(text, cost, time) {
     var s = text + ' Cost: ' + cost + '. Time: ' + time + '.';
-    if (s.length > 600) s = s.slice(0, 597) + '...';
+    if (s.length > 600) s = s.slice(0, 599) + '…';
     return s;
   }
   function farmSteps(p) {
@@ -248,9 +252,9 @@
     if (r.category_rank !== null && r.category_rank !== undefined && r.category_size) {
       parts.push('#' + r.category_rank + ' of ' + r.category_size + ' in ' + (r.category || 'Other'));
     }
-    parts.push(r.calibration_fallback ? 'global anchor ' + fmtRatio(r.calibration_median) : 'anchor ' + fmtRatio(r.calibration_median));
+    parts.push(r.calibration_fallback ? 'global anchor ' + fmtRatio(r.calibration_median) : 'anchor ' + fmtRatio(r.calibration_median) + ', ' + Math.round(r.calibration_weight * 100) + '% own market');
     parts.push(r.chains && r.chains.length ? r.chains.slice(0, 3).join(', ') : 'an unnamed chain');
-    return parts.join(' \u00b7 ');
+    return parts.join(', ');
   }
 
   function header() {
@@ -278,7 +282,7 @@
           ' in the snapshot, and none is an exchange, a bridge, a versioned pool or a named wrapped or staked product. The watchlist — at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record — is the floor, and the early radar adds ' + DATA.early_size + ' smaller pre-token protocols below it. Implied value is this entry\u2019s model, not a price and not a prediction that a token is coming.'
         ),
         el('p', null,
-          'The anchor is the market itself: each row is priced off the median market-cap-to-TVL ratio of the live-token protocols in its own category — ' + fmtRatio(cal.global_median) + 'x of TVL across all ' + cal.global_sample + ' of them — and categories with fewer than ' + cal.min_sample + ' live-token protocols fall back to that global median. No hand-written scale anywhere.'
+          'The anchor is the market itself: each row is priced off the median market-cap-to-TVL ratio of the live-token protocols in its own category — ' + fmtRatio(cal.global_median) + 'x of TVL across all ' + cal.global_sample + ' of them — shrunk toward that global median by the category\u2019s live sample, weight n / (n + ' + cal.shrinkage_k + '). A category with one live-token protocol lends its median only a sixth of the weight; a category with none at all is priced off the global median, and the row says so. No hand-written scale anywhere.'
         )
       ),
       el('div', { class: 'stats' },
@@ -293,14 +297,14 @@
   function controls() {
     var categories = Array.from(new Set(DATA.rows.map(function (r) { return r.category || 'Other'; }))).sort();
     var chains = Array.from(new Set(DATA.rows.reduce(function (acc, r) { return acc.concat(r.chains || []); }, []))).sort();
-    var search = el('input', { type: 'search', id: 'q', placeholder: 'Search name, category or chain', value: state.q, 'aria-label': 'Search the board' });
+    var search = el('input', { type: 'search', id: 'q', name: 'q', autocomplete: 'off', spellcheck: 'false', placeholder: 'Search name, category or chain…', value: state.q, 'aria-label': 'Search the board' });
     search.addEventListener('input', function () { state.q = search.value; writeHash(); render(); });
-    var catSelect = el('select', { id: 'category', 'aria-label': 'Filter by category' },
+    var catSelect = el('select', { id: 'category', name: 'category', 'aria-label': 'Filter by category' },
       el('option', { value: 'all', text: 'All categories' }),
       categories.map(function (c) { return el('option', { value: c, text: c, selected: c === state.category ? 'selected' : null }); })
     );
     catSelect.addEventListener('change', function () { state.category = catSelect.value; writeHash(); render(); });
-    var chainSelect = el('select', { id: 'chain', 'aria-label': 'Filter by chain' },
+    var chainSelect = el('select', { id: 'chain', name: 'chain', 'aria-label': 'Filter by chain' },
       el('option', { value: 'all', text: 'All chains' }),
       chains.map(function (c) { return el('option', { value: c, text: c, selected: c === state.chain ? 'selected' : null }); })
     );
@@ -315,7 +319,7 @@
       el('div', { class: 'field' }, el('label', { for: 'chain', text: 'Chain' }), chainSelect),
       el('label', { class: 'check', for: 'watch' }, watchBox, 'Watchlist only'),
       el('div', { class: 'field' }, el('label', { text: 'Token status' }), el('div', { class: 'tabs' }, pre, live)),
-      el('span', { class: 'count', text: state.tab === 'pre-token' ? rows().length + ' of ' + DATA.board_size + ' rows' : DATA.live.length + ' live-token protocols' })
+      el('span', { class: 'count', 'aria-live': 'polite', text: state.tab === 'pre-token' ? rows().length + ' of ' + DATA.board_size + ' rows' : DATA.live.length + ' live-token protocols' })
     );
   }
 
@@ -386,7 +390,7 @@
     DATA.live.forEach(function (r) {
       tbody.appendChild(el('tr', null,
         el('td', null, el('span', { class: 'badge live', text: 'Already trades' })),
-        el('td', null, el('div', { class: 'name' }, el('b', { text: r.name }), el('span', { class: 'sub', text: (r.category || 'Other') + ' \u00b7 ' + (r.chains && r.chains.length ? r.chains.slice(0, 3).join(', ') : 'an unnamed chain') }))),
+        el('td', null, el('div', { class: 'name' }, el('b', { text: r.name }), el('span', { class: 'sub', text: (r.category || 'Other') + ', ' + (r.chains && r.chains.length ? r.chains.slice(0, 3).join(', ') : 'an unnamed chain') }))),
         el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
         el('td', { class: 'num ' + (r.change_7d !== null && r.change_7d >= 0 ? 'up' : 'down'), text: fmtPct(r.change_7d) }),
         el('td', { class: 'num', text: fmtUsd(r.mcap_usd) })
@@ -407,16 +411,22 @@
     var m = DATA.model;
     var cal = DATA.calibration;
     var calRows = cal.categories.map(function (c) {
+      var w = c.sample / (c.sample + cal.shrinkage_k);
+      var anchor = Math.exp(w * Math.log(c.median) + (1 - w) * Math.log(cal.global_median));
       return el('tr', null,
         el('td', { text: c.category }),
         el('td', { class: 'num', text: fmtRatio(c.median) }),
-        el('td', { class: 'num', text: String(c.sample) })
+        el('td', { class: 'num', text: String(c.sample) }),
+        el('td', { class: 'num', text: Math.round(w * 100) + '%' }),
+        el('td', { class: 'num', text: fmtRatio(anchor) })
       );
     });
     calRows.push(el('tr', { class: 'total-row' },
       el('td', { text: 'All live-token protocols' }),
       el('td', { class: 'num', text: fmtRatio(cal.global_median) }),
-      el('td', { class: 'num', text: String(cal.global_sample) })
+      el('td', { class: 'num', text: String(cal.global_sample) }),
+      el('td', { class: 'num', text: '—' }),
+      el('td', { class: 'num', text: fmtRatio(cal.global_median) })
     ));
     return el('section', { class: 'panel model' },
       el('h2', { text: 'How implied value is computed' }),
@@ -424,18 +434,20 @@
       el('div', { class: 'formula' },
         'implied = round( tvl_usd \u00d7 anchor ',
         '\u00d7 (1 + clamp(change_7d, ', el('b', { text: String(m.growth_floor) }), ', ', el('b', { text: String(m.growth_cap) }), ') / 100 \u00d7 ', el('b', { text: String(m.growth_weight) }),
-        ') \u00d7 (', el('b', { text: String(m.maturity_floor) }), ' + ', el('b', { text: (1 - m.maturity_floor).toFixed(2) }), ' \u00d7 min(age_days, ', el('b', { text: String(m.maturity_days) }), ') / ', el('b', { text: String(m.maturity_days) }), ') )'
+        ') \u00d7 (', el('b', { text: String(m.maturity_floor) }), ' + ', el('b', { text: (1 - m.maturity_floor).toFixed(2) }), ' \u00d7 min(age_days, ', el('b', { text: String(m.maturity_days) }), ') / ', el('b', { text: String(m.maturity_days) }), ') )',
+        el('br'),
+        'anchor = exp( w \u00d7 ln(category median) + (1 \u2212 w) \u00d7 ln(global median) ), w = n / (n + ', el('b', { text: String(m.shrinkage_k) }), ')'
       ),
       el('ul', null,
         el('li', null, el('b', { text: 'Anchor. ' }), 'The median market-cap-to-TVL ratio of the live-token protocols in the row\u2019s own category — the market\u2019s own answer to what locked value is worth once it has a token. The ratios spread wide (first quartile ' + fmtRatio(cal.q1) + ', third quartile ' + fmtRatio(cal.q3) + '), so the median is used, not the mean: one outlier cannot set the anchor for every row.'),
-        el('li', null, el('b', { text: 'Fallback. ' }), 'A category needs at least ' + cal.min_sample + ' live-token protocols before its own median is trusted; with fewer, the row is priced off the global median of all ' + cal.global_sample + ' live-token protocols, and the row says so.'),
+        el('li', null, el('b', { text: 'Shrinkage. ' }), 'The category median is shrunk toward the global median by its live sample, weight n / (n + ' + cal.shrinkage_k + '): at 5 live-token protocols it earns exactly half the weight, at 1 only a sixth, and a category with none is priced off the global median alone, with the row saying so. The blend is geometric because the ratios spread multiplicatively — a straight average would let one 400x ratio price a $320M protocol at $21B.'),
         el('li', null, el('b', { text: 'Momentum. ' }), 'Seven-day growth is clamped so one explosive week cannot carry a row, and a steep fall cannot sink one either.'),
         el('li', null, el('b', { text: 'Maturity. ' }), 'Age is the time since DefiLlama first listed the protocol; an unlisted age is treated as ' + m.unknown_age_days + ' days. A longer record with no token on it earns the full factor. Chain breadth is not a separate factor: the market ratios the anchor is built from already price how far a protocol reaches, so a second chain factor would pay for the same reach twice.')
       ),
       el('h3', { text: 'Calibration table — median market-cap-to-TVL ratio, by category' }),
       el('div', { class: 'table-wrap' },
         el('table', { class: 'cal' },
-          el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Category' }), el('th', { scope: 'col', text: 'Median ratio' }), el('th', { scope: 'col', text: 'Live-token protocols' }))),
+          el('thead', null, el('tr', null, el('th', { scope: 'col', text: 'Category' }), el('th', { scope: 'col', text: 'Median ratio' }), el('th', { scope: 'col', text: 'Live-token protocols' }), el('th', { scope: 'col', text: 'Weight' }), el('th', { scope: 'col', text: 'Anchor used' }))),
           el('tbody', null, calRows)
         )
       ),
@@ -470,7 +482,7 @@
       el('div', null,
         el('span', { class: 'kicker', text: 'RANK ' + row.rank + ' OF ' + DATA.board_size + (row.on_watchlist ? ' \u00b7 WATCHLIST' : ' \u00b7 EARLY RADAR') }),
         el('h2', { id: 'detail-title', text: row.name }),
-        el('p', { class: 'sub', text: (row.category || 'Other') + ' \u00b7 ' + (row.chains && row.chains.length ? row.chains.join(', ') : 'an unnamed chain') + (row.listed_at ? ' \u00b7 listed ' + row.listed_at : '') + ' \u00b7 records no token' })
+        el('p', { class: 'sub', text: (row.category || 'Other') + ', ' + (row.chains && row.chains.length ? row.chains.join(', ') : 'an unnamed chain') + (row.listed_at ? ', listed ' + row.listed_at : '') + ', records no token' })
       ),
       el('button', { class: 'close', type: 'button', 'aria-label': 'Close details', text: 'Close', onclick: function () { dialog.close(); } })
     ));
@@ -482,6 +494,7 @@
         el('div', null, el('span', { text: 'Age with no token on record' }), el('b', { class: 'num', text: fmtAge(row.age_days) })),
         el('div', null, el('span', { text: 'Category standing' }), el('b', { class: 'num', text: standing })),
         el('div', { class: 'factor' }, el('span', { text: 'Market anchor: ' + anchorLine(row) }), el('b', { class: 'num', text: fmtRatio(row.calibration_median) })),
+        el('div', { class: 'factor' }, el('span', { text: row.calibration_fallback ? 'Anchor blend: no live-token protocol in this category' : 'Anchor blend: category median weight, shrunk toward the global median' }), el('b', { class: 'num', text: row.calibration_fallback ? 'global median only' : Math.round(row.calibration_weight * 100) + '% category' })),
         el('div', { class: 'factor' }, el('span', { text: 'Base: TVL \u00d7 anchor' }), el('b', { class: 'num', text: fmtUsd(calc.base) })),
         el('div', { class: 'factor' }, el('span', { text: 'Growth multiplier' }), el('b', { class: 'num', text: fmtMult(calc.growthMult) })),
         el('div', { class: 'factor' }, el('span', { text: 'Maturity multiplier' }), el('b', { class: 'num', text: fmtMult(calc.maturity) })),
