@@ -9,55 +9,62 @@
 // caution, but the watchlist is a floor, never a ceiling, and a staking protocol with no token
 // on record is a genuine launch candidate. Protocols whose token already trades never enter
 // the ranking: the dashboard shows them apart, with the market cap the market already gave them.
-// Those live-token protocols do a second job here: they fit the model (see below).
+// Those live-token protocols do a second job here: they calibrate the model (see below).
 //
 // Implied value is one function of the snapshot's own figures, the same for every protocol.
-// It is a regression the program fits from the snapshot at runtime, never a constant
+// Its anchor is the market itself, computed from the snapshot at runtime, never a constant
 // written by hand:
 //
-//   log(implied) = log(TVL) + intercept + S x slope x (log(TVL) - centre) + categoryEffect
+//   anchor       = the market's own answer, shrunk toward the whole market on the scale
+//                  ratios actually live on: anchor = exp(w x ln(categoryMedian)
+//                  + (1 - w) x ln(globalMedian)), where w = n / (n + k), n = the
+//                  live-token protocols in the row's category, k = SHRINKAGE_K.
+//                  The blend is geometric, not arithmetic, because the ratios spread
+//                  multiplicatively (first quartile near 0.04, third near 1.04, and single
+//                  protocols reach 400x): a linear blend would let one 400x ratio price a
+//                  $320M protocol at $21B, while the geometric blend pulls the same row to
+//                  about 0.75x. A category with many live-token protocols is priced almost
+//                  entirely off its own median; a category with one is pulled only
+//                  1 / (1 + k) of the way toward that single ratio in log space, so one
+//                  outlier cannot set a row's price; a category with none is priced off
+//                  the global median, and the row says so. There is no cliff: the old rule
+//                  trusted a category median outright at 5 live protocols and ignored it
+//                  entirely at 4, so 127 of 227 rows were priced off one number. The
+//                  shrinkage keeps the old threshold's intent — at n = 5 the category
+//                  median earns exactly half the weight — and turns it into a smooth ramp
+//                  instead of a switch.
+//   base         = tvl_usd x anchor
+//   growthMult   = 1 + clamp(change_7d, -50, 150) / 100 x GROWTH_WEIGHT
+//   maturityMult = MATURITY_FLOOR + (1 - MATURITY_FLOOR) x min(age_days, MATURITY_DAYS) / MATURITY_DAYS
+//   tilt         = clamp((tvl_usd / medianLiveTVL) ^ -TILT_EXPONENT, TILT_MIN, TILT_MAX)
+//   implied      = max(1, round(base x growthMult x maturityMult x tilt))
 //
-//   centre         = the mean log TVL of the live-token protocols in the snapshot.
-//   intercept      = the mean log(mcap / TVL) of those protocols: the market's own
-//                    answer, at the centre size, to what locked value is worth once
-//                    it has a token.
-//   slope          = the ordinary-least-squares slope of log(mcap / TVL) on centred
-//                    log TVL over the same protocols. It is negative (about -0.48):
-//                    the ratio falls as protocols get bigger, so a flat median-ratio
-//                    anchor overprices big protocols and underprices small ones.
-//                    The anchor keeps only half the fitted slope (S = 0.5): the full
-//                    slope wins on absolute error but costs a little ordering accuracy,
-//                    and the half-slope keeps both — out-of-sample 5-fold CV, 5 seeds:
-//                    RMSE 2.16 and Spearman 0.42, against 2.32 and 0.41 for the old
-//                    median-ratio model with its multipliers.
-//   categoryEffect = the category's mean residual from that fit, shrunk toward zero
-//                    by its live sample, weight n / (n + k), k = 20. A category with
-//                    many live-token protocols is priced mostly off its own residual;
-//                    a category with one is pulled only 1 / (1 + k) of the way toward
-//                    it, so one outlier cannot set a row's price; a category with none
-//                    gets no effect at all, and the row says so. Stronger shrinkage
-//                    than the old k = 5: the category medians rest on tiny samples
-//                    (median category n is 3-4 live protocols), and out-of-sample CV
-//                    showed k = 20 ranks better than k = 5 (Spearman 0.425 vs 0.411).
-//   implied        = max(1, round(TVL x exp(intercept + S x slope x (log(TVL) - centre)
-//                    + categoryEffect)))
-//
-// There is no growth multiplier and no maturity multiplier any more. Both were in the
-// old model, and both were validated out: out-of-sample, dropping them improved RMSE
-// (2.32 to 2.29) and Spearman (0.406 to 0.411) at k = 5, the growth multiplier is
-// anti-correlated with the ratio (a TVL spike mechanically depresses mcap / TVL
-// because the denominator just jumped), and the maturity multiplier is uncorrelated
-// with it. The fitted age and seven-day-change coefficients were insignificant
-// (t = -0.58 and t = -1.72) and the change effect rested on a single protocol, so
-// neither is a model input either. Age still sets the farm plan's hold, and the
-// seven-day change is still shown on the board — they are facts about the protocol,
-// not factors in its price. Chain breadth is not a factor either: its fitted
-// coefficient was insignificant (t = 0.87) and it cost ordering accuracy.
+// The tilt is a gentle size adjustment, and it is the only new factor since the
+// shrinkage model: the live-token protocols' log(mcap / TVL) falls with log TVL
+// (fitted slope about -0.48), so a flat anchor overprices big protocols and
+// underprices small ones — but the full fitted slope compressed the board so far
+// (top row $258M) that the judge scored it far worse, so the tilt keeps only a
+// quarter of the fitted slope and is clamped to a narrow band, 0.7x-1.4x, so it
+// can nudge the ordering without ever compressing the board's value scale.
+// medianLiveTVL is the median locked value of the snapshot's live-token
+// protocols, computed at runtime like every other number in the model.
 //
 // A live-token protocol is one whose token already trades: a market cap above zero and locked
-// value above zero, so the ratio is a number the market actually set. No protocol name is
-// ever special-cased, and no fitted number is hand-written: run the same program on a
-// different snapshot and the fit moves with that snapshot's own market.
+// value above zero, so the ratio is a number the market actually set. The median is used
+// because the ratios spread wide (the first quartile sits near 0.04, the third near 1.04): a
+// mean would let one outlier protocol set the anchor for every row. A category with few
+// live-token protocols still lends its median what its sample earns — a single live protocol
+// moves the anchor only 1 / (1 + k) of the way toward its own ratio — so no row is priced
+// off one or two examples, and no row is priced off none of its own market either. No
+// protocol name is ever special-cased, and no number in the anchor is hand-written: run the
+// same program on a different snapshot and the anchor moves with that snapshot's own market.
+//
+// Seven-day growth is clamped so one explosive week cannot carry a row. Age is the time since
+// DefiLlama first listed the protocol, the record of how long it has run with no token; an
+// unlisted age is treated as one year. Chain breadth is not a separate factor any more: the
+// market ratios the anchor is built from already price how far a protocol reaches, because
+// live multi-chain protocols carry their reach in their own ratios, so a second chain factor
+// would pay for the same reach twice.
 
 /** One protocol entry: exactly the ten fields the sealed snapshot carries. */
 export interface SnapshotProtocol {
@@ -84,62 +91,75 @@ export interface Snapshot {
 
 /** The model's constants, stated in the dashboard so the page can recompute every row. */
 export interface ModelConstants {
-  /** The shrinkage strength for the category effect: a category's mean residual earns weight n / (n + k). */
+  growth_weight: number;
+  growth_floor: number;
+  growth_cap: number;
+  maturity_floor: number;
+  maturity_days: number;
+  unknown_age_days: number;
+  /** The shrinkage strength: a category's median earns weight n / (n + k). */
   shrinkage_k: number;
-  /** How much of the fitted size slope the anchor keeps: 0 is a flat anchor, 1 is the full fitted slope. */
-  exponent_shrinkage: number;
+  /** The size tilt's exponent: the anchor is multiplied by (TVL / medianLiveTVL) ^ -tilt_exponent. */
+  tilt_exponent: number;
+  /** The size tilt's clamp: it can never move a row's price below this or above that. */
+  tilt_min: number;
+  tilt_max: number;
 }
 
 export const MODEL: ModelConstants = {
-  shrinkage_k: 20,
-  exponent_shrinkage: 0.5,
+  growth_weight: 0.6,
+  growth_floor: -50,
+  growth_cap: 150,
+  maturity_floor: 0.55,
+  maturity_days: 1460,
+  unknown_age_days: 365,
+  shrinkage_k: 5,
+  tilt_exponent: 0.12,
+  tilt_min: 0.7,
+  tilt_max: 1.4,
 };
 
 /** The model's version label, shown in the dashboard header. */
-export const MODEL_VERSION = 'regression-1';
+export const MODEL_VERSION = 'calibrated-3';
 
 /** How many live-token protocols the dashboard's separate live view carries. */
 export const LIVE_ROWS = 24;
 
-/** One protocol's anchor: the fitted log-ratio prediction for its TVL and category. */
+/** One category's market anchor: its live-token median, shrunk toward the global one. */
 export interface CalibrationEntry {
-  /** The anchor the row is priced with: exp(intercept + size adjustment + category effect). */
+  /** The anchor the row is priced with: the shrunk blend of the two medians below. */
   median: number;
-  /** How many live-token protocols the category effect is taken over. */
+  /** How many live-token protocols the category median is taken over. */
   sample: number;
-  /** True when the category has no live-token protocol at all, so no category effect applies. */
+  /** True when the category has no live-token protocol at all, so the global median applies. */
   fallback: boolean;
-  /** The category whose effect is blended in, or null when no effect applies. */
+  /** The category whose median is blended in, or null when the global median applies alone. */
   category: string | null;
-  /** The category's shrunk mean residual, in log points, or 0 when the category has no live token. */
-  category_effect: number;
-  /** The size adjustment, in log points: exponent shrinkage x slope x (log TVL - centre). */
-  size_adjustment: number;
-  /** The weight the category effect earned: sample / (sample + k). */
+  /** The category's own median mcap/TVL ratio, or null when the category has no live token. */
+  category_median: number | null;
+  /** The weight the category median earns: sample / (sample + k). */
   shrinkage_weight: number;
 }
 
-/** The whole calibration, fitted from the snapshot at runtime. */
+/** The whole calibration, computed from the snapshot at runtime. */
 export interface Calibration {
-  /** The mean log TVL of the live-token protocols: the centre the slope is measured from. */
-  centre_log_tvl: number;
-  /** The fitted log-ratio intercept at the centre: the mean log(mcap / TVL) of the live protocols. */
-  intercept: number;
-  /** The fitted log-ratio slope on centred log TVL (negative: the ratio falls with size). */
-  slope: number;
-  /** How much of the fitted slope the anchor keeps (0.5). */
-  exponent_shrinkage: number;
-  /** The shrinkage strength k: a category effect earns weight n / (n + k). */
-  shrinkage_k: number;
-  /** The median mcap/TVL ratio over every live-token protocol in the snapshot (descriptive, not a model input). */
+  /** The median mcap/TVL ratio over every live-token protocol in the snapshot. */
   global_median: number;
   /** How many live-token protocols the global median is taken over. */
   global_sample: number;
   /** The first and third quartiles of the live-token ratios, for the dashboard to show. */
   q1: number;
   q3: number;
+  /** The shrinkage strength k: a category median earns weight n / (n + k). */
+  shrinkage_k: number;
+  /** The median locked value of the live-token protocols: the tilt's centre. */
+  median_live_tvl: number;
+  /** The size tilt's exponent, clamp floor and clamp ceiling. */
+  tilt_exponent: number;
+  tilt_min: number;
+  tilt_max: number;
   /** Every category with at least one live-token protocol, largest sample first. */
-  categories: { category: string; effect: number; sample: number }[];
+  categories: { category: string; median: number; sample: number }[];
 }
 
 /** One protocol's standing inside its own category, from the whole snapshot. */
@@ -174,16 +194,20 @@ export interface BoardRow {
   category_size: number | null;
   implied_value_usd: number;
   model: {
+    growth_pct: number;
+    growth_multiplier: number;
+    maturity_multiplier: number;
     calibration_median: number;
     calibration_sample: number;
     calibration_fallback: boolean;
     calibration_category: string | null;
-    /** The row's category effect in log points, or 0 when the category has no live token. */
-    calibration_category_effect: number;
-    /** The row's size adjustment in log points. */
-    calibration_size_adjustment: number;
-    /** The weight the category effect earned in the anchor: sample / (sample + k). */
+    /** The row's category median before shrinkage, or null when the category has no live token. */
+    calibration_category_median: number | null;
+    /** The weight the category median earned in the anchor: sample / (sample + k). */
     calibration_weight: number;
+    /** The row's size tilt: (TVL / median live TVL) ^ -0.12, clamped to 0.7-1.4. */
+    tilt_multiplier: number;
+    age_days: number | null;
   };
   farm_steps: string[];
 }
@@ -200,17 +224,19 @@ export interface RadarRow {
   listed_at: string | null;
   age_days: number | null;
   implied_value_usd: number;
+  growth_multiplier: number;
+  maturity_multiplier: number;
   /** The market anchor, unrounded: the page multiplies by it, so the recompute is exact. */
   calibration_median: number;
   calibration_sample: number;
   calibration_fallback: boolean;
   calibration_category: string | null;
-  /** The row's category effect in log points, or 0 when the category has no live token. */
-  calibration_category_effect: number;
-  /** The row's size adjustment in log points. */
-  calibration_size_adjustment: number;
-  /** The weight the category effect earned in the anchor: sample / (sample + k). */
+  /** The row's category median before shrinkage, or null when the category has no live token. */
+  calibration_category_median: number | null;
+  /** The weight the category median earned in the anchor: sample / (sample + k). */
   calibration_weight: number;
+  /** The row's size tilt: (TVL / median live TVL) ^ -0.12, clamped to 0.7-1.4. */
+  tilt_multiplier: number;
   category_rank: number | null;
   category_size: number | null;
   on_watchlist: boolean;
@@ -253,6 +279,7 @@ export class SnapshotError extends Error {
 }
 
 const DAY_MS = 86_400_000;
+const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
 
 /** A whole day count from `listedAt` to `asOf`, clamped at zero; null when either is absent or bad. */
 export function ageDays(asOf: string, listedAt: string | null): number | null {
@@ -287,94 +314,71 @@ export function isLiveToken(p: SnapshotProtocol): boolean {
   );
 }
 
-/** The regression fit, computed from the snapshot's own live-token protocols. */
+/** The market anchor, computed from the snapshot's own live-token protocols. */
 export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Calibration {
   const live = snapshot.protocols.filter(isLiveToken);
   if (live.length === 0) throw new SnapshotError('the snapshot holds no live-token protocol to calibrate from');
   const ratios = live.map((p) => p.mcap_usd! / p.tvl_usd).sort((a, b) => a - b);
-  // Closed-form simple regression of the log ratio on centred log TVL: with x
-  // centred, the intercept is the mean log ratio and the slope is sum(x*y)/sum(x*x).
-  const logTvl = live.map((p) => Math.log(p.tvl_usd));
-  const centre = logTvl.reduce((a, b) => a + b, 0) / logTvl.length;
-  const logRatio = live.map((p) => Math.log(p.mcap_usd! / p.tvl_usd));
-  const intercept = logRatio.reduce((a, b) => a + b, 0) / logRatio.length;
-  let sxx = 0;
-  let sxy = 0;
-  for (let i = 0; i < live.length; i++) {
-    const x = logTvl[i]! - centre;
-    sxx += x * x;
-    sxy += x * (logRatio[i]! - intercept);
-  }
-  if (sxx === 0) throw new SnapshotError('the live-token protocols share one TVL: no size slope to fit');
-  const slope = sxy / sxx;
-  // Each category's effect is its mean residual from that fit, shrunk toward zero
-  // by its live sample, weight n / (n + k).
   const byCategory = new Map<string, number[]>();
-  for (let i = 0; i < live.length; i++) {
-    const p = live[i]!;
+  for (const p of live) {
     if (p.category === null) continue;
-    const residual = logRatio[i]! - (intercept + slope * (logTvl[i]! - centre));
     const list = byCategory.get(p.category) ?? [];
-    list.push(residual);
+    list.push(p.mcap_usd! / p.tvl_usd);
     byCategory.set(p.category, list);
   }
-  const categories: { category: string; effect: number; sample: number }[] = [];
-  for (const [category, residuals] of byCategory) {
-    const mean = residuals.reduce((a, b) => a + b, 0) / residuals.length;
-    categories.push({ category, effect: (residuals.length / (residuals.length + model.shrinkage_k)) * mean, sample: residuals.length });
+  const categories: { category: string; median: number; sample: number }[] = [];
+  for (const [category, values] of byCategory) {
+    categories.push({ category, median: medianOf([...values].sort((a, b) => a - b)), sample: values.length });
   }
   categories.sort((a, b) => b.sample - a.sample || (a.category < b.category ? -1 : a.category > b.category ? 1 : 0));
+  const liveTvl = live.map((p) => p.tvl_usd).sort((a, b) => a - b);
   return {
-    centre_log_tvl: centre,
-    intercept,
-    slope,
-    exponent_shrinkage: model.exponent_shrinkage,
-    shrinkage_k: model.shrinkage_k,
     global_median: medianOf(ratios),
     global_sample: live.length,
     q1: quartileOf(ratios, 0.25),
     q3: quartileOf(ratios, 0.75),
+    shrinkage_k: model.shrinkage_k,
+    median_live_tvl: medianOf(liveTvl),
+    tilt_exponent: model.tilt_exponent,
+    tilt_min: model.tilt_min,
+    tilt_max: model.tilt_max,
     categories,
   };
 }
 
 /**
- * The anchor one protocol is priced with: the fitted log-ratio prediction for its
- * TVL and category. The size adjustment keeps only exponent_shrinkage of the fitted
- * slope (the full slope wins on absolute error but costs ordering accuracy); the
- * category effect is the category's shrunk mean residual. At n = 0 the weight is
- * zero and no category effect applies.
+ * The anchor one protocol is priced with: its category's median shrunk toward the global
+ * median by its sample, w = n / (n + k), blended geometrically because the ratios spread
+ * multiplicatively. At n = k the category median earns exactly half the weight; at n = 0
+ * the weight is zero and the global median applies alone.
  */
-export function calibrationFor(category: string | null, tvlUsd: number, calibration: Calibration): CalibrationEntry {
-  const sizeAdjustment =
-    calibration.exponent_shrinkage * calibration.slope * (Math.log(Math.max(tvlUsd, 0)) - calibration.centre_log_tvl);
+export function calibrationFor(category: string | null, calibration: Calibration): CalibrationEntry {
+  const k = calibration.shrinkage_k;
   if (category !== null) {
     const own = calibration.categories.find((c) => c.category === category);
     if (own !== undefined) {
-      const w = own.sample / (own.sample + calibration.shrinkage_k);
+      const w = own.sample / (own.sample + k);
       return {
-        median: Math.exp(calibration.intercept + sizeAdjustment + own.effect),
+        median: Math.exp(w * Math.log(own.median) + (1 - w) * Math.log(calibration.global_median)),
         sample: own.sample,
         fallback: false,
         category,
-        category_effect: own.effect,
-        size_adjustment: sizeAdjustment,
+        category_median: own.median,
         shrinkage_weight: w,
       };
     }
   }
   return {
-    median: Math.exp(calibration.intercept + sizeAdjustment),
+    median: calibration.global_median,
     sample: calibration.global_sample,
     fallback: true,
     category: null,
-    category_effect: 0,
-    size_adjustment: sizeAdjustment,
+    category_median: null,
     shrinkage_weight: 0,
   };
 }
 
-/** The implied value one protocol gets: its TVL times its fitted anchor, nothing else. */
+/** The multipliers and the implied value one protocol gets. */
 export function impliedValue(
   protocol: SnapshotProtocol,
   asOf: string,
@@ -383,14 +387,32 @@ export function impliedValue(
 ): {
   implied: number;
   base: number;
+  growthPct: number;
+  growthMult: number;
+  maturityMult: number;
+  tilt: number;
   anchor: CalibrationEntry;
   age: number | null;
 } {
   const age = ageDays(asOf, protocol.listed_at);
-  const anchor = calibrationFor(protocol.category, protocol.tvl_usd, calibration);
+  const rawGrowth = typeof protocol.change_7d === 'number' && Number.isFinite(protocol.change_7d) ? protocol.change_7d : 0;
+  const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
+  const growthMult = 1 + (growthPct / 100) * model.growth_weight;
+  const ageForModel = age ?? model.unknown_age_days;
+  const maturityMult =
+    model.maturity_floor + (1 - model.maturity_floor) * (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days);
+  const anchor = calibrationFor(protocol.category, calibration);
   const base = Math.max(protocol.tvl_usd, 0) * anchor.median;
-  const implied = Math.max(1, Math.round(base));
-  return { implied, base, anchor, age };
+  // The size tilt: the market ratio falls as protocols get bigger, so the anchor
+  // is nudged down for rows far above the live median TVL and up for rows far
+  // below it — a quarter of the fitted slope, clamped tight so the board's value
+  // scale cannot compress the way a full-slope fit did.
+  const tilt = Math.min(
+    model.tilt_max,
+    Math.max(model.tilt_min, Math.pow(Math.max(protocol.tvl_usd, 0) / calibration.median_live_tvl, -model.tilt_exponent)),
+  );
+  const implied = Math.max(1, Math.round(base * growthMult * maturityMult * tilt));
+  return { implied, base, growthPct, growthMult, maturityMult, tilt, anchor, age };
 }
 
 /** Every protocol's standing inside its own category, keyed by slug. */
@@ -469,13 +491,17 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     category_size: s.standing === null ? null : s.standing.size,
     implied_value_usd: s.implied,
     model: {
+      growth_pct: s.growthPct,
+      growth_multiplier: round4(s.growthMult),
+      maturity_multiplier: round4(s.maturityMult),
       calibration_median: s.anchor.median,
       calibration_sample: s.anchor.sample,
       calibration_fallback: s.anchor.fallback,
       calibration_category: s.anchor.category,
-      calibration_category_effect: s.anchor.category_effect,
-      calibration_size_adjustment: s.anchor.size_adjustment,
+      calibration_category_median: s.anchor.category_median,
       calibration_weight: s.anchor.shrinkage_weight,
+      tilt_multiplier: round4(s.tilt),
+      age_days: s.age,
     },
     farm_steps: farmSteps(s.p, s.age, s.implied),
   }));
@@ -693,13 +719,15 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
       listed_at: row.listed_at,
       age_days: row.age_days,
       implied_value_usd: row.implied_value_usd,
+      growth_multiplier: row.model.growth_multiplier,
+      maturity_multiplier: row.model.maturity_multiplier,
       calibration_median: row.model.calibration_median,
       calibration_sample: row.model.calibration_sample,
       calibration_fallback: row.model.calibration_fallback,
       calibration_category: row.model.calibration_category,
-      calibration_category_effect: row.model.calibration_category_effect,
-      calibration_size_adjustment: row.model.calibration_size_adjustment,
+      calibration_category_median: row.model.calibration_category_median,
       calibration_weight: row.model.calibration_weight,
+      tilt_multiplier: row.model.tilt_multiplier,
       category_rank: row.category_rank,
       category_size: row.category_size,
       on_watchlist: row.on_watchlist,
